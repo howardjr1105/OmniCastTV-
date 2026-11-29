@@ -30,7 +30,7 @@ OmniCast TV convierte una TV con Android en un receptor de pantalla compatible c
 - **Emisor web:** desde Chrome o Edge se comparte pantalla y audio a la TV, sin instalar nada.
 - **Envío de archivos:** se manda un video o una foto desde el navegador y se reproduce en la TV.
 - **DLNA / UPnP:** la TV se anuncia como renderizador multimedia (experimental).
-- **Xbox Cloud Gaming:** acceso directo a `xbox.com/play` dentro de la app (experimental).
+- **Xbox Cloud Gaming y Remote Play:** acceso directo a `xbox.com/play` y `play.xbox.com/remoteplay` dentro de la app (experimental).
 
 Novedades recientes:
 
@@ -63,8 +63,8 @@ En la Mac, si la duplicación se queda en modo *Extender*, cambia a *Duplicar* d
 2. Elige un archivo de tu dispositivo.
 3. Se reproduce en la TV con su calidad original.
 
-### Xbox Cloud Gaming (experimental)
-En la pantalla de inicio, el botón verde **Xbox Cloud Gaming** abre `xbox.com/play` dentro de la app, con el WebView del sistema y el perfil de navegador que usa Better xCloud en Android TV. Empareja un mando Bluetooth en *Ajustes → Mandos y accesorios*, inicia sesión con tu cuenta de Microsoft y necesitas Xbox Game Pass. Con el botón BACK vuelves a OmniCast. No es una función oficial de Microsoft y puede dejar de funcionar si cambian la web.
+### Xbox Cloud Gaming y Remote Play (experimental)
+En la pantalla de inicio, el botón verde **Xbox Cloud Gaming** abre `xbox.com/play` y el botón **Xbox Remote Play** abre `play.xbox.com/remoteplay` (para jugar de forma remota desde tu consola Xbox) dentro de la app, con el WebView del sistema y el perfil de navegador que usa Better xCloud en Android TV. Empareja un mando Bluetooth en *Ajustes → Mandos y accesorios* e inicia sesión con tu cuenta de Microsoft (para Cloud Gaming necesitas Xbox Game Pass; para Remote Play, tener activado el juego remoto en tu consola). Con el botón BACK vuelves a OmniCast. No es una función oficial de Microsoft y puede dejar de funcionar si cambian la web.
 
 > **Windows y Miracast.** La proyección nativa de Windows (**Win+K** / *Conectar a pantalla inalámbrica*) **no es compatible**. Miracast exige que el receptor use Wi-Fi Direct, y no todas las TV con Android lo tienen (por ejemplo, el Chromecast HD no). Android tampoco permite que una app actúe como receptor Miracast. En Windows usa el navegador, como se explica arriba.
 
@@ -280,5 +280,5 @@ La tarea `injectFairPlayEngine` descarga en `preBuild` el motor FairPlay de [`se
 | `LowLatencyAudioPlayer.kt` | Reproducción de audio PCM con colchón de nivel controlado |
 | `NativeStreamServer.kt` | Servidor HTTP/HTTPS + WebSocket del emisor web y subida de archivos |
 | `DlnaSsdpService.kt` | Descubrimiento DLNA/UPnP |
-| `XboxCloudActivity.kt` | Acceso a Xbox Cloud Gaming en un WebView |
+| `XboxCloudActivity.kt` | Acceso a Xbox Cloud Gaming y Xbox Remote Play en un WebView |
 | `assets/sender.html` | Página del emisor web (captura, codificación H.264 y envío) |

@@ -16,9 +16,32 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import java.net.URI
+
+/** Destinos válidos de Xbox en WebView (lógica pura sin Android para pruebas JVM). */
+object XboxDestinations {
+    const val CLOUD_GAMING_URL = "https://www.xbox.com/es-ES/play"
+    const val REMOTE_PLAY_URL = "https://play.xbox.com/remoteplay"
+    const val EXTRA_URL = "extra_url"
+
+    /** Devuelve la URL solicitada si es HTTPS sobre xbox.com; si no, usa Cloud Gaming por defecto. */
+    fun resolveStartUrl(requestedUrl: String?): String {
+        val trimmed = requestedUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return CLOUD_GAMING_URL
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return CLOUD_GAMING_URL
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        val isXboxHttps = uri.scheme.equals("https", ignoreCase = true) &&
+            (host == "xbox.com" || host.endsWith(".xbox.com"))
+        return if (isXboxHttps) trimmed else CLOUD_GAMING_URL
+    }
+}
 
 /**
- * Visor de Xbox Cloud Gaming (xbox.com/play) dentro de OmniCast.
+ * Visor de Xbox Cloud Gaming (xbox.com/play) y Xbox Remote Play (play.xbox.com/remoteplay) dentro de OmniCast.
  * Usa el WebView del sistema con el mismo perfil de navegador que Better xCloud en Android TV
  * ("OculusBrowser VR"), que hace que xCloud muestre su diseño para mando y TV.
  * El mando Bluetooth llega a la página por la Gamepad API del WebView.
@@ -77,7 +100,10 @@ class XboxCloudActivity : AppCompatActivity() {
         setContentView(root)
         webView.requestFocus()
 
-        if (savedInstanceState == null) webView.loadUrl(START_URL)
+        if (savedInstanceState == null) {
+            val targetUrl = XboxDestinations.resolveStartUrl(intent.getStringExtra(XboxDestinations.EXTRA_URL))
+            webView.loadUrl(targetUrl)
+        }
     }
 
     // BACK vuelve a OmniCast; dentro de una partida primero sale de pantalla completa
@@ -122,6 +148,5 @@ class XboxCloudActivity : AppCompatActivity() {
 
     private companion object {
         const val TAG = "XboxCloud"
-        const val START_URL = "https://www.xbox.com/es-ES/play"
     }
 }

@@ -286,32 +286,71 @@ class MainActivity : AppCompatActivity() {
         }
         pill.addView(dot)
         pill.addView(statusBadgeText)
-        header.addView(xboxButton())
+
+        val cloudButton = xboxActionButton(
+            labelText = "Xbox Cloud Gaming",
+            targetUrl = XboxDestinations.CLOUD_GAMING_URL,
+            fillColor = Color.parseColor("#107C10"),
+            borderColor = Color.parseColor("#2AA02A"),
+            focusColor = Color.parseColor("#17A317"),
+            rightMarginDp = 10
+        ).apply {
+            id = View.generateViewId()
+            post { requestFocus() }
+        }
+        val remotePlayButton = xboxActionButton(
+            labelText = "Xbox Remote Play",
+            targetUrl = XboxDestinations.REMOTE_PLAY_URL,
+            fillColor = Color.parseColor("#0F766E"),
+            borderColor = Color.parseColor("#14B8A6"),
+            focusColor = Color.parseColor("#0D9488"),
+            rightMarginDp = 12
+        ).apply {
+            id = View.generateViewId()
+        }
+        cloudButton.nextFocusRightId = remotePlayButton.id
+        remotePlayButton.nextFocusLeftId = cloudButton.id
+
+        header.addView(cloudButton)
+        header.addView(remotePlayButton)
         header.addView(pill)
         return header
     }
 
-    // Acceso directo a Xbox Cloud Gaming: enfocable con el mando de la TV y seleccionado al abrir la app
-    private fun xboxButton(): TextView {
+    // Accesos directos a Xbox (Cloud Gaming y Remote Play): enfocables con el mando de la TV
+    private fun xboxActionButton(
+        labelText: String,
+        targetUrl: String,
+        fillColor: Int,
+        borderColor: Int,
+        focusColor: Int,
+        rightMarginDp: Int
+    ): TextView {
         fun shape(fill: Int, stroke: Int, strokeDp: Int) = GradientDrawable().apply {
             setColor(fill)
             setStroke(dp(strokeDp), stroke)
             cornerRadius = dp(99).toFloat()
         }
-        return label("Xbox Cloud Gaming", 14f, Color.WHITE, bold = true).apply {
+        return label(labelText, 13f, Color.WHITE, bold = true).apply {
+            maxLines = 1
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             isFocusable = true
             background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_focused), shape(Color.parseColor("#17A317"), Color.WHITE, 3))
-                addState(intArrayOf(), shape(Color.parseColor("#107C10"), Color.parseColor("#2AA02A"), 1))
+                addState(intArrayOf(android.R.attr.state_focused), shape(focusColor, Color.WHITE, 3))
+                addState(intArrayOf(), shape(fillColor, borderColor, 1))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(14) }
-            setOnClickListener { startActivity(Intent(this@MainActivity, XboxCloudActivity::class.java)) }
-            post { requestFocus() }
+            ).apply { rightMargin = dp(rightMarginDp) }
+            setOnClickListener {
+                startActivity(
+                    Intent(this@MainActivity, XboxCloudActivity::class.java).apply {
+                        putExtra(XboxDestinations.EXTRA_URL, targetUrl)
+                    }
+                )
+            }
         }
     }
 
