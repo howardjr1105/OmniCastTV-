@@ -13,6 +13,7 @@ import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -62,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var pulseAnimator: ObjectAnimator? = null
+    private val lifecycleState = CastServicesLifecycleState()
+    private var lastXboxLaunchElapsedMs = -1L
+    private lateinit var localIpAddress: String
 
     @Volatile private var surfaceReady = false
 
@@ -85,75 +89,133 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.setBackgroundDrawable(null)
         hideSystemUI()
 
-        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        multicastLock = wifiManager?.createMulticastLock("OmniCastNativeMulticast")?.apply {
-            setReferenceCounted(true)
-            acquire()
+        localIpAddress = getLocalIpAddress()
+
+        buildNativeTvUi(localIpAddress)
+        appendTvLog("Motor nativo iniciado en $localIpAddress")
+
+        startCastServices()
+    }
+
+    private fun startCastServices() {
+        if (::mirrorSurfaceView.isInitialized && mirrorSurfaceView.visibility != View.VISIBLE) {
+            mirrorSurfaceView.visibility = View.VISIBLE
         }
-        // Sin este lock el Wi-Fi de la TV entra en ahorro de energía: el ping en reposo varía de 4 a 69 ms y el
-        // audio/video llegan a ráfagas (microcortes). El modo de baja latencia existe desde Android 10.
-        wifiLock = wifiManager?.createWifiLock(
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            else WifiManager.WIFI_MODE_FULL_HIGH_PERF,
-            "OmniCastWifi"
-        )?.apply { setReferenceCounted(false); acquire() }
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (multicastLock == null) {
+            multicastLock = wifiManager?.createMulticastLock("OmniCastNativeMulticast")?.apply {
+                setReferenceCounted(false)
+            }
+        }
+        if (multicastLock?.isHeld != true) multicastLock?.acquire()
+        if (wifiLock == null) {
+            wifiLock = WifiLocks.acquireLowLatency(this, "OmniCastWifi")
+        } else if (wifiLock?.isHeld != true) {
+            wifiLock?.acquire()
+        }
 
-        val localIp = getLocalIpAddress()
-
-        buildNativeTvUi(localIp)
-        appendTvLog("Motor nativo iniciado en $localIp")
-
-        exoPlayer = ExoPlayer.Builder(this).build()
-        exoPlayerView.player = exoPlayer
-
-        audioPlayer = LowLatencyAudioPlayer()
+        if (audioPlayer == null) audioPlayer = LowLatencyAudioPlayer()
 
         // 1. Iniciar Demonio DLNA / UPnP MediaRenderer (Puerto 1900 UDP)
-        dlnaService = DlnaSsdpService(localIp, 8080, deviceName).also { it.start() }
+        if (dlnaService == null) {
+            dlnaService = DlnaSsdpService(localIpAddress, 8080, deviceName).also { it.start() }
+        }
 
         // 2. Iniciar Demonio AirPlay 2 + FairPlay SAP v2.5 + Bonjour mDNS
-        airPlayService = AirPlayBonjourService(
-            context = applicationContext,
-            localIp = localIp,
-            deviceName = deviceName,
-            onLogEvent = { msg -> appendTvLog(msg) },
-            onStartMirroring = { w, h, fps ->
-                startNativeHardwareMirror(w, h, fps)
-            },
-            onH264Nal = { nal ->
-                h264Decoder?.pushNalUnit(nal)
-            },
-            onPlayUrl = { url -> runOnUiThread { playNativeMedia(url, "video/mp4") } },
-            onPhotoBytes = { bytes -> runOnUiThread { showNativePhoto(bytes) } },
-            onStop = { runOnUiThread { showStandbyScreen() } }
-        ).also { it.start() }
+        if (airPlayService == null) {
+            airPlayService = AirPlayBonjourService(
+                context = applicationContext,
+                localIp = localIpAddress,
+                deviceName = deviceName,
+                onLogEvent = { msg -> appendTvLog(msg) },
+                onStartMirroring = { w, h, fps ->
+                    startNativeHardwareMirror(w, h, fps)
+                },
+                onH264Nal = { nal ->
+                    h264Decoder?.pushNalUnit(nal)
+                },
+                onPlayUrl = { url -> runOnUiThread { playNativeMedia(url, "video/mp4") } },
+                onPhotoBytes = { bytes -> runOnUiThread { showNativePhoto(bytes) } },
+                onStop = { runOnUiThread { showStandbyScreen() } }
+            ).also { it.start() }
+        }
 
         // 3. Iniciar Servidor Binario Directo a MediaCodec (Puertos 8080 y 8444)
-        streamServer = NativeStreamServer(
-            context = applicationContext,
-            dlnaService = dlnaService!!,
-            httpPort = 8080,
-            httpsPort = 8444,
-            onStartH264Mirror = { w, h, fps ->
-                startNativeHardwareMirror(w, h, fps)
-                audioPlayer?.start(48000) // solo el emisor web manda PCM 48 kHz; AirPlay usa su propio player
-            },
-            onH264NalPacket = { nal ->
-                h264Decoder?.pushNalUnit(nal)
-            },
-            onPcmAudioPacket = { pcm, offset, len ->
-                audioPlayer?.writePcm(pcm, offset, len)
-            },
-            onPlayMediaUrl = { urlOrPath, mime ->
-                runOnUiThread { playNativeMedia(urlOrPath, mime) }
-            },
-            onStopStream = {
-                runOnUiThread { showStandbyScreen() }
-            },
-            onWebRtcSignalFromSender = {}
-        ).also { it.start() }
+        if (streamServer == null) {
+            streamServer = NativeStreamServer(
+                context = applicationContext,
+                dlnaService = dlnaService!!,
+                httpPort = 8080,
+                httpsPort = 8444,
+                onStartH264Mirror = { w, h, fps ->
+                    startNativeHardwareMirror(w, h, fps)
+                    if (audioPlayer == null) audioPlayer = LowLatencyAudioPlayer()
+                    audioPlayer?.start(48000) // solo el emisor web manda PCM 48 kHz; AirPlay usa su propio player
+                },
+                onH264NalPacket = { nal ->
+                    h264Decoder?.pushNalUnit(nal)
+                },
+                onPcmAudioPacket = { pcm, offset, len ->
+                    audioPlayer?.writePcm(pcm, offset, len)
+                },
+                onPlayMediaUrl = { urlOrPath, mime ->
+                    runOnUiThread { playNativeMedia(urlOrPath, mime) }
+                },
+                onStopStream = {
+                    runOnUiThread { showStandbyScreen() }
+                },
+                onWebRtcSignalFromSender = {}
+            ).also { it.start() }
+        }
+    }
+
+    private fun stopCastServices(releaseWifiLock: Boolean) {
+        pulseAnimator?.pause()
+        h264Decoder?.stop()
+        h264Decoder = null
+        audioPlayer?.stop()
+        audioPlayer = null
+        releaseExoPlayer()
+        streamServer?.stop()
+        streamServer = null
+        airPlayService?.stop()
+        airPlayService = null
+        dlnaService?.stop()
+        dlnaService = null
+        if (::mirrorSurfaceView.isInitialized) {
+            mirrorSurfaceView.visibility = View.GONE
+        }
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Throwable) {}
+        if (releaseWifiLock) {
+            WifiLocks.releaseQuietly(wifiLock)
+            wifiLock = null
+        }
+    }
+
+    private fun suspendForXbox() {
+        if (lifecycleState.markSuspendedForXbox()) {
+            stopCastServices(releaseWifiLock = true)
+        }
+    }
+
+    private fun ensureExoPlayer(): ExoPlayer {
+        val current = exoPlayer
+        if (current != null) return current
+        return ExoPlayer.Builder(this).build().also {
+            exoPlayer = it
+            exoPlayerView.player = it
+        }
+    }
+
+    private fun releaseExoPlayer() {
+        exoPlayerView.player = null
+        exoPlayer?.release()
+        exoPlayer = null
     }
 
     private fun appendTvLog(message: String) {
@@ -345,6 +407,12 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { rightMargin = dp(rightMarginDp) }
             setOnClickListener {
+                val now = SystemClock.elapsedRealtime()
+                if (!XboxPlaybackPolicy.shouldAllowLaunch(lastXboxLaunchElapsedMs, now)) {
+                    return@setOnClickListener
+                }
+                lastXboxLaunchElapsedMs = now
+                suspendForXbox()
                 startActivity(
                     Intent(this@MainActivity, XboxCloudActivity::class.java).apply {
                         putExtra(XboxDestinations.EXTRA_URL, targetUrl)
@@ -545,7 +613,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         runOnUiThread {
-            exoPlayer?.stop()
+            releaseExoPlayer()
             exoPlayerView.visibility = View.GONE
             photoView.visibility = View.GONE
             standbyDashboard.visibility = View.GONE
@@ -559,7 +627,7 @@ class MainActivity : AppCompatActivity() {
         standbyDashboard.visibility = View.GONE
 
         if (mime.startsWith("image/")) {
-            exoPlayer?.stop()
+            releaseExoPlayer()
             exoPlayerView.visibility = View.GONE
             photoView.visibility = View.VISIBLE
             val bmp = BitmapFactory.decodeFile(urlOrPath)
@@ -568,7 +636,7 @@ class MainActivity : AppCompatActivity() {
             photoView.visibility = View.GONE
             exoPlayerView.visibility = View.VISIBLE
             val uri = if (urlOrPath.startsWith("http")) Uri.parse(urlOrPath) else Uri.fromFile(File(urlOrPath))
-            exoPlayer?.apply {
+            ensureExoPlayer().apply {
                 setMediaItem(MediaItem.fromUri(uri))
                 prepare()
                 playWhenReady = true
@@ -578,7 +646,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showNativePhoto(bytes: ByteArray) {
         h264Decoder?.stop()
-        exoPlayer?.stop()
+        releaseExoPlayer()
         exoPlayerView.visibility = View.GONE
         standbyDashboard.visibility = View.GONE
         photoView.visibility = View.VISIBLE
@@ -589,7 +657,7 @@ class MainActivity : AppCompatActivity() {
     private fun showStandbyScreen() {
         h264Decoder?.stop()
         audioPlayer?.stop()
-        exoPlayer?.stop()
+        releaseExoPlayer()
         exoPlayerView.visibility = View.GONE
         photoView.visibility = View.GONE
         standbyDashboard.visibility = View.VISIBLE
@@ -641,20 +709,33 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    override fun onPause() {
+        pulseAnimator?.pause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (lifecycleState.consumeResumeFromXbox()) {
+            startCastServices()
+            appendTvLog("Servicios reactivados en $localIpAddress")
+        }
+        if (standbyDashboard.visibility == View.VISIBLE && !lifecycleState.isSuspended) {
+            pulseAnimator?.resume()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val playingExo = exoPlayer?.isPlaying == true
+        if (XboxPlaybackPolicy.shouldReleaseIdleExoPlayerOnTrim(level, playingExo)) {
+            releaseExoPlayer()
+        }
+    }
+
     override fun onDestroy() {
         pulseAnimator?.cancel()
-        h264Decoder?.stop()
-        audioPlayer?.stop()
-        exoPlayer?.release()
-        streamServer?.stop()
-        airPlayService?.stop()
-        dlnaService?.stop()
-        if (multicastLock?.isHeld == true) {
-            multicastLock?.release()
-        }
-        if (wifiLock?.isHeld == true) {
-            wifiLock?.release()
-        }
+        stopCastServices(releaseWifiLock = true)
         super.onDestroy()
     }
 }

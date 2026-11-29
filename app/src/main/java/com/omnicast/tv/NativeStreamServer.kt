@@ -34,7 +34,7 @@ class NativeStreamServer(
     private val onStopStream: () -> Unit,
     private val onWebRtcSignalFromSender: (String) -> Unit
 ) {
-    private val executor = Executors.newCachedThreadPool()
+    private var executor = Executors.newCachedThreadPool()
     @Volatile private var isRunning = false
     private var httpServerSocket: ServerSocket? = null
     private var httpsServerSocket: SSLServerSocket? = null
@@ -42,6 +42,7 @@ class NativeStreamServer(
 
     fun start() {
         if (isRunning) return
+        if (executor.isShutdown) executor = Executors.newCachedThreadPool()
         isRunning = true
 
         // 1. Servidor HTTP + Binary WebSocket (Puerto 8080)
@@ -56,7 +57,7 @@ class NativeStreamServer(
                     executor.execute { handleSocket(client) }
                 }
             } catch (e: Exception) {
-                Log.e("NativeStreamServer", "HTTP error: ${e.message}")
+                if (isRunning) Log.e("NativeStreamServer", "HTTP error: ${e.message}")
             }
         }
 
@@ -73,7 +74,7 @@ class NativeStreamServer(
                     executor.execute { handleSocket(client) }
                 }
             } catch (e: Exception) {
-                Log.e("NativeStreamServer", "HTTPS error: ${e.message}")
+                if (isRunning) Log.e("NativeStreamServer", "HTTPS error: ${e.message}")
             }
         }
     }
@@ -368,5 +369,8 @@ class NativeStreamServer(
         isRunning = false
         try { httpServerSocket?.close() } catch (_: Exception) {}
         try { httpsServerSocket?.close() } catch (_: Exception) {}
+        httpServerSocket = null
+        httpsServerSocket = null
+        executor.shutdownNow()
     }
 }

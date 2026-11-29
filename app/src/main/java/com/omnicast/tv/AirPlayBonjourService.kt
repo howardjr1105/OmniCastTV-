@@ -50,7 +50,7 @@ class AirPlayBonjourService(
     private val onPhotoBytes: (ByteArray) -> Unit,
     private val onStop: () -> Unit
 ) {
-    private val executor = Executors.newCachedThreadPool()
+    private var executor = Executors.newCachedThreadPool()
     @Volatile private var isRunning = false
     // mDNS vía NsdManager (mdnsd del sistema): JmDNS abría su propio socket 5353 y en algunas TV sus anuncios nunca salían.
     private val nsdListeners = mutableListOf<NsdManager.RegistrationListener>()
@@ -112,6 +112,8 @@ class AirPlayBonjourService(
 
     fun start() {
         if (isRunning) return
+        if (executor.isShutdown) executor = Executors.newCachedThreadPool()
+        registeredTypes.clear()
         isRunning = true
 
         executor.execute {
@@ -180,7 +182,7 @@ class AirPlayBonjourService(
                     logTv("AVISO: mDNS no confirmó $it; la TV no aparecerá en Duplicar pantalla (ver NameConflictException en logcat)")
                 }
             } catch (e: Throwable) {
-                logTv("Error mDNS: ${e.message}")
+                if (isRunning) logTv("Error mDNS: ${e.message}")
             }
         }
 
@@ -243,7 +245,7 @@ class AirPlayBonjourService(
                     executor.execute { handleMirroringVideoStream(mirrorClient) }
                 }
             } catch (e: Throwable) {
-                logTv("Error puerto video 7100: ${e.message}")
+                if (isRunning) logTv("Error puerto video 7100: ${e.message}")
             }
         }
     }
@@ -294,7 +296,7 @@ class AirPlayBonjourService(
                     executor.execute { handleAirPlayRtspClient(client, port) }
                 }
             } catch (e: Throwable) {
-                logTv("Error en puerto RTSP $port: ${e.message}")
+                if (isRunning) logTv("Error en puerto RTSP $port: ${e.message}")
             }
         }
     }
@@ -903,17 +905,28 @@ class AirPlayBonjourService(
 
     fun stop() {
         isRunning = false
+        try { mirrorSocket?.close() } catch (_: Throwable) {}
+        mirrorSocket = null
         try { airplaySocket7000?.close() } catch (_: Throwable) {}
+        airplaySocket7000 = null
         try { raopSocket5000?.close() } catch (_: Throwable) {}
+        raopSocket5000 = null
         try { videoDataSocket7100?.close() } catch (_: Throwable) {}
+        videoDataSocket7100 = null
         try { videoEventSocket7101?.close() } catch (_: Throwable) {}
+        videoEventSocket7101 = null
         try { timingUdp7102?.close() } catch (_: Throwable) {}
+        timingUdp7102 = null
         try { audioDataUdp7103?.close() } catch (_: Throwable) {}
+        audioDataUdp7103 = null
         try { audioCtrlUdp7104?.close() } catch (_: Throwable) {}
+        audioCtrlUdp7104 = null
         audioDecoder.stop()
         try {
             val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
             synchronized(nsdListeners) { nsdListeners.forEach { try { nsd.unregisterService(it) } catch (_: Throwable) {} }; nsdListeners.clear() }
         } catch (_: Throwable) {}
+        registeredTypes.clear()
+        executor.shutdownNow()
     }
 }

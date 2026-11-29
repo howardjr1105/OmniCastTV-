@@ -16,13 +16,14 @@ class DlnaSsdpService(
     private val httpPort: Int,
     private val deviceName: String = "OmniCast Google TV"
 ) {
-    private val executor = Executors.newCachedThreadPool()
+    private var executor = Executors.newCachedThreadPool()
     @Volatile private var isRunning = false
     private var multicastSocket: MulticastSocket? = null
     val deviceUuid: String = UUID.nameUUIDFromBytes("OmniCastTV-$localIp".toByteArray()).toString()
 
     fun start() {
         if (isRunning) return
+        if (executor.isShutdown) executor = Executors.newCachedThreadPool()
         isRunning = true
 
         executor.execute {
@@ -37,7 +38,7 @@ class DlnaSsdpService(
                 executor.execute {
                     while (isRunning) {
                         sendNotifyAlive(group)
-                        try { Thread.sleep(15000) } catch (_: Exception) {}
+                        try { Thread.sleep(15000) } catch (_: InterruptedException) { break }
                     }
                 }
 
@@ -56,7 +57,7 @@ class DlnaSsdpService(
                     }
                 }
             } catch (e: Exception) {
-                Log.e("DlnaSsdp", "Error SSDP: ${e.message}")
+                if (isRunning) Log.e("DlnaSsdp", "Error SSDP: ${e.message}")
             }
         }
     }
@@ -138,5 +139,7 @@ class DlnaSsdpService(
     fun stop() {
         isRunning = false
         try { multicastSocket?.close() } catch (_: Exception) {}
+        multicastSocket = null
+        executor.shutdownNow()
     }
 }
