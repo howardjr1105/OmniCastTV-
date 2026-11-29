@@ -44,6 +44,7 @@
             android:name=".XboxCloudActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
             android:exported="false"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape" />
     </application>
 

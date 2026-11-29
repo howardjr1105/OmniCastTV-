@@ -1,7 +1,13 @@
 package com.omnicast.tv
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -12,6 +18,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -52,20 +59,50 @@ class XboxCloudActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.setBackgroundDrawable(null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                window.setSustainedPerformanceMode(true)
+            } catch (_: Throwable) {}
+        }
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         hideSystemUI()
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         webView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isHapticFeedbackEnabled = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                defaultFocusHighlightEnabled = false
+                // Evita que Android degrade el proceso renderer de WebRTC/Video bajo presión de RAM
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = true
+                cacheMode = WebSettings.LOAD_DEFAULT
                 mediaPlaybackRequiresUserGesture = false
+                setGeolocationEnabled(false)
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                setNeedInitialFocus(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    safeBrowsingEnabled = false
+                }
                 userAgentString = "$userAgentString OculusBrowser VR"
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -76,7 +113,9 @@ class XboxCloudActivity : AppCompatActivity() {
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                    Log.d(TAG, "${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                    if (XboxPlaybackPolicy.shouldLogConsoleLevel(m.messageLevel().name)) {
+                        Log.e(TAG, "${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                    }
                     return true
                 }
 
@@ -84,15 +123,23 @@ class XboxCloudActivity : AppCompatActivity() {
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                     customView = view
                     customViewCallback = callback
-                    webView.visibility = View.GONE
+                    // INVISIBLE en lugar de GONE mantiene activo el layout/superficie del WebView debajo
+                    webView.visibility = View.INVISIBLE
+                    view.isFocusable = true
+                    view.isFocusableInTouchMode = true
                     root.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    view.requestFocus()
+                    hideSystemUI()
                 }
 
                 override fun onHideCustomView() {
                     customView?.let { root.removeView(it) }
                     customView = null
                     customViewCallback?.onCustomViewHidden()
+                    customViewCallback = null
                     webView.visibility = View.VISIBLE
+                    webView.requestFocus()
+                    hideSystemUI()
                 }
             }
         }
@@ -103,6 +150,14 @@ class XboxCloudActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             val targetUrl = XboxDestinations.resolveStartUrl(intent.getStringExtra(XboxDestinations.EXTRA_URL))
             webView.loadUrl(targetUrl)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemUI()
+            (customView ?: webView).requestFocus()
         }
     }
 
@@ -129,9 +184,16 @@ class XboxCloudActivity : AppCompatActivity() {
         )
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (wifiLock == null) {
+            wifiLock = WifiLocks.acquireLowLatency(this, "OmniCastXboxWifi")
+        }
+        requestGameAudioFocus()
+    }
+
     override fun onPause() {
         webView.onPause()
-        CookieManager.getInstance().flush()
         super.onPause()
     }
 
@@ -140,10 +202,57 @@ class XboxCloudActivity : AppCompatActivity() {
         webView.onResume()
     }
 
+    override fun onStop() {
+        CookieManager.getInstance().flush()
+        abandonGameAudioFocus()
+        WifiLocks.releaseQuietly(wifiLock)
+        wifiLock = null
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        abandonGameAudioFocus()
+        WifiLocks.releaseQuietly(wifiLock)
+        wifiLock = null
+        webView.stopLoading()
         root.removeAllViews()
         webView.destroy()
         super.onDestroy()
+    }
+
+    private fun requestGameAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                    .also { audioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun abandonGameAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Throwable) {}
     }
 
     private companion object {
