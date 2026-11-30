@@ -68,11 +68,6 @@ class XboxCloudActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.setBackgroundDrawable(null)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                window.setSustainedPerformanceMode(true)
-            } catch (_: Throwable) {}
-        }
         volumeControlStream = AudioManager.STREAM_MUSIC
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         hideSystemUI()
@@ -80,7 +75,10 @@ class XboxCloudActivity : AppCompatActivity() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         webView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // Mantener LAYER_TYPE_NONE (hardwareAccelerated=true en Manifest) evita la copia FBO 1080p extra por frame
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             isFocusable = true
             isFocusableInTouchMode = true
             isHapticFeedbackEnabled = false
@@ -121,6 +119,10 @@ class XboxCloudActivity : AppCompatActivity() {
 
                 // xCloud pide pantalla completa al iniciar una partida
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    if (customView != null) {
+                        callback.onCustomViewHidden()
+                        return
+                    }
                     customView = view
                     customViewCallback = callback
                     // INVISIBLE en lugar de GONE mantiene activo el layout/superficie del WebView debajo
