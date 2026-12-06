@@ -49,6 +49,9 @@ function createMockDom() {
       if (String(tag).toLowerCase() === 'video') return videos;
       return [];
     },
+    querySelectorAll() {
+      return [];
+    },
     addEventListener(type, fn, capture) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push({ fn, capture: Boolean(capture) });
@@ -170,6 +173,25 @@ function createEnv(options = {}) {
     }
   }
 
+  class MockHTMLImageElement {
+    constructor() {
+      this._src = '';
+      this.attrs = {};
+      this.decoding = '';
+      this.loading = '';
+    }
+    get src() {
+      return this._src;
+    }
+    set src(v) {
+      this._src = String(v);
+    }
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+      if (name === 'src') this._src = String(value);
+    }
+  }
+
   const windowObj = {
     devicePixelRatio: 2,
     RTCSessionDescription: MockRTCSessionDescription,
@@ -188,6 +210,8 @@ function createEnv(options = {}) {
     AudioContext: MockAudioContext,
     webkitAudioContext: MockAudioContext,
     HTMLMediaElement: MockHTMLMediaElement,
+    HTMLImageElement: MockHTMLImageElement,
+    URL,
     Promise,
     Array,
     Object,
@@ -203,6 +227,8 @@ function createEnv(options = {}) {
     window: windowObj,
     document: dom.document,
     HTMLMediaElement: MockHTMLMediaElement,
+    HTMLImageElement: MockHTMLImageElement,
+    URL,
     Promise,
     Array,
     Object,
@@ -229,6 +255,7 @@ function createEnv(options = {}) {
     MockRTCSessionDescription,
     MockAudioContext,
     MockHTMLMediaElement,
+    MockHTMLImageElement,
     nativePlayCalls,
   };
 }
@@ -526,7 +553,7 @@ test('CSS is scoped and omnicast-stream-active toggles on playing/pause/ended on
   assert.equal(css.includes('box-shadow'), false);
   assert.equal(css.includes('outline'), false);
   assert.equal(css.includes('html.omnicast-stream-active video'), true);
-  assert.equal(css.includes('html.omnicast-tv-lite'), true);
+  assert.equal(css.includes('content-visibility: auto'), true);
 
   for (const evtName of ['playing', 'pause', 'emptied', 'ended']) {
     const regs = env.dom.listeners.get(evtName);
@@ -566,19 +593,56 @@ test('CSS is scoped and omnicast-stream-active toggles on playing/pause/ended on
   assert.equal(env.dom.classSet.has('omnicast-stream-active'), false);
 });
 
-test('menu lite mode activates only when prefer720p is true and preserves focus rings', () => {
+test('menu lite CSS injects without mutating html classList (safe for React SSR) and only in prefer720p mode', () => {
   const envLite = createEnv({ cfg: { prefer720p: true, maxVideoBitrateKbps: 8000 } });
-  const css = envLite.dom.headChildren[0].textContent;
-  assert.equal(envLite.dom.classSet.has('omnicast-tv-lite'), true);
-  assert.equal(css.includes('backdrop-filter: none !important'), true);
-  assert.equal(css.includes('scroll-behavior: auto !important'), true);
-  assert.equal(css.includes('transition-duration: 0.01ms !important'), true);
-  assert.equal(css.includes('animation-duration: 0.01ms !important'), true);
-  assert.equal(css.includes('box-shadow'), false);
-  assert.equal(css.includes('outline'), false);
+  const cssLite = envLite.dom.headChildren[0].textContent;
+  assert.equal(envLite.dom.classSet.size, 0);
+  assert.equal(cssLite.includes('backdrop-filter: none !important'), true);
+  assert.equal(cssLite.includes('scroll-behavior: auto !important'), true);
+  assert.equal(cssLite.includes('will-change: auto !important'), true);
+  assert.equal(cssLite.includes('content-visibility: auto'), true);
+  assert.equal(cssLite.includes('transition-duration: 0.01ms !important'), true);
+  assert.equal(cssLite.includes('animation-duration: 0.01ms !important'), true);
+  assert.equal(cssLite.includes('box-shadow'), false);
+  assert.equal(cssLite.includes('outline'), false);
 
   const envFull = createEnv({ cfg: { prefer720p: false, maxVideoBitrateKbps: 0 } });
-  assert.equal(envFull.dom.classSet.has('omnicast-tv-lite'), false);
+  const cssFull = envFull.dom.headChildren[0].textContent;
+  assert.equal(envFull.dom.classSet.size, 0);
+  assert.equal(cssFull.includes('content-visibility: auto'), false);
+  assert.equal(cssFull.includes('will-change: auto !important'), false);
+});
+
+test('downscales Xbox CDN catalog images to max 400px width in prefer720p mode without breaking other URLs', () => {
+  const env = createEnv({ cfg: { prefer720p: true, maxVideoBitrateKbps: 8000 } });
+
+  const img1 = new env.MockHTMLImageElement();
+  img1.src = 'https://store-images.s-microsoft.com/image/apps.12345.uuid?w=1920&h=1080&q=90';
+  assert.equal(img1.src, 'https://store-images.s-microsoft.com/image/apps.12345.uuid?w=400&h=225&q=75');
+  assert.equal(img1.decoding, 'async');
+  assert.equal(img1.loading, 'lazy');
+
+  const img2 = new env.MockHTMLImageElement();
+  img2.setAttribute('src', 'https://store-images.s-microsoft.com/image/apps.999');
+  assert.equal(img2.attrs.src, 'https://store-images.s-microsoft.com/image/apps.999?w=400&q=75');
+
+  const img3 = new env.MockHTMLImageElement();
+  img3.src = 'https://images-eds-ssl.xboxlive.com/image?url=abc&w=200&h=200';
+  assert.equal(img3.src, 'https://images-eds-ssl.xboxlive.com/image?url=abc&w=200&h=200');
+
+  const nonCdn = new env.MockHTMLImageElement();
+  nonCdn.src = 'https://example.com/banner.png?w=1200';
+  assert.equal(nonCdn.src, 'https://example.com/banner.png?w=1200');
+
+  const blobImg = new env.MockHTMLImageElement();
+  blobImg.src = 'blob:https://play.xbox.com/123';
+  assert.equal(blobImg.src, 'blob:https://play.xbox.com/123');
+
+  // Disabled when prefer720p is false
+  const envFull = createEnv({ cfg: { prefer720p: false, maxVideoBitrateKbps: 0 } });
+  const imgFull = new envFull.MockHTMLImageElement();
+  imgFull.src = 'https://store-images.s-microsoft.com/image/apps.12345.uuid?w=1920&h=1080&q=90';
+  assert.equal(imgFull.src, 'https://store-images.s-microsoft.com/image/apps.12345.uuid?w=1920&h=1080&q=90');
 });
 
 test('suppresses catalog video trailers in prefer720p mode without blocking WebRTC or blob streams', async () => {

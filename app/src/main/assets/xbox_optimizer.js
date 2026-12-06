@@ -341,31 +341,124 @@
     }
   }
 
-  const CSS_TEXT = [
+  const MAX_IMAGE_WIDTH = 400;
+  const MAX_IMAGE_QUALITY = 75;
+  const IMAGE_CDN_HOSTS = new Set([
+    'store-images.s-microsoft.com',
+    'store-images.microsoft.com',
+    'images-eds-ssl.xboxlive.com',
+    'compass-ssl.xboxlive.com',
+  ]);
+
+  function downscaleXboxImageUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.startsWith('https://')) return rawUrl;
+    try {
+      const u = new URL(rawUrl);
+      if (!IMAGE_CDN_HOSTS.has(u.hostname.toLowerCase())) return rawUrl;
+      const wParam = u.searchParams.get('w');
+      const hParam = u.searchParams.get('h');
+      const w = wParam !== null ? Number(wParam) : NaN;
+      const h = hParam !== null ? Number(hParam) : NaN;
+      if (Number.isFinite(w) && w > MAX_IMAGE_WIDTH) {
+        u.searchParams.set('w', String(MAX_IMAGE_WIDTH));
+        if (Number.isFinite(h) && h > 0) {
+          u.searchParams.set('h', String(Math.max(1, Math.round(h * (MAX_IMAGE_WIDTH / w)))));
+        }
+        const q = Number(u.searchParams.get('q'));
+        if (!Number.isFinite(q) || q > MAX_IMAGE_QUALITY) {
+          u.searchParams.set('q', String(MAX_IMAGE_QUALITY));
+        }
+        return u.toString();
+      }
+      if (!u.searchParams.has('w') && !u.searchParams.has('h') && u.pathname.indexOf('/image') !== -1) {
+        u.searchParams.set('w', String(MAX_IMAGE_WIDTH));
+        u.searchParams.set('q', String(MAX_IMAGE_QUALITY));
+        return u.toString();
+      }
+    } catch (_) {}
+    return rawUrl;
+  }
+
+  function applyImageHints(img) {
+    try {
+      if (!img.decoding) img.decoding = 'async';
+      if (!img.loading) img.loading = 'lazy';
+    } catch (_) {}
+  }
+
+  if (cfg.prefer720p && typeof HTMLImageElement !== 'undefined' && HTMLImageElement.prototype) {
+    const imgProto = HTMLImageElement.prototype;
+    const srcDesc = Object.getOwnPropertyDescriptor(imgProto, 'src');
+    if (srcDesc && typeof srcDesc.set === 'function') {
+      Object.defineProperty(imgProto, 'src', {
+        configurable: true,
+        enumerable: srcDesc.enumerable,
+        get: srcDesc.get,
+        set(val) {
+          applyImageHints(this);
+          return srcDesc.set.call(this, downscaleXboxImageUrl(val));
+        },
+      });
+    }
+    if (typeof imgProto.setAttribute === 'function') {
+      const origSetAttr = imgProto.setAttribute;
+      imgProto.setAttribute = function setAttribute(name, value) {
+        if (String(name).toLowerCase() === 'src') {
+          applyImageHints(this);
+          return origSetAttr.call(this, name, downscaleXboxImageUrl(value));
+        }
+        return origSetAttr.call(this, name, value);
+      };
+    }
+  }
+
+  const cssRules = [];
+  if (cfg.prefer720p) {
+    cssRules.push(
+      'html, html * {',
+      '  scroll-behavior: auto !important;',
+      '  backdrop-filter: none !important;',
+      '  -webkit-backdrop-filter: none !important;',
+      '}',
+      'html * {',
+      '  animation-duration: 0.01ms !important;',
+      '  animation-iteration-count: 1 !important;',
+      '  transition-duration: 0.01ms !important;',
+      '  will-change: auto !important;',
+      '}',
+      'html:not(.omnicast-stream-active) section,',
+      'html:not(.omnicast-stream-active) [role="region"] {',
+      '  content-visibility: auto;',
+      '  contain-intrinsic-size: auto 320px;',
+      '}'
+    );
+  }
+  cssRules.push(
     'html.omnicast-stream-active video {',
+    '  will-change: transform !important;',
     '  transform: translateZ(0);',
     '  object-fit: contain;',
-    '}',
-    'html.omnicast-tv-lite,',
-    'html.omnicast-tv-lite * {',
-    '  scroll-behavior: auto !important;',
-    '  backdrop-filter: none !important;',
-    '  -webkit-backdrop-filter: none !important;',
-    '}',
-    'html.omnicast-tv-lite * {',
-    '  animation-duration: 0.01ms !important;',
-    '  animation-iteration-count: 1 !important;',
-    '  transition-duration: 0.01ms !important;',
-    '}',
-  ].join('\n');
+    '}'
+  );
+  const CSS_TEXT = cssRules.join('\n');
+
+  function downscaleExistingImages() {
+    if (!cfg.prefer720p || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    try {
+      const imgs = document.querySelectorAll('img[src]');
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        applyImageHints(img);
+        const cur = img.getAttribute ? img.getAttribute('src') : img.src;
+        const next = downscaleXboxImageUrl(cur);
+        if (next !== cur) img.src = next;
+      }
+    } catch (_) {}
+  }
 
   function injectCss() {
     if (typeof document === 'undefined') return true;
-    const root = document.documentElement;
-    if (cfg.prefer720p && root && root.classList) {
-      root.classList.add('omnicast-tv-lite');
-    }
-    const parent = document.head || root;
+    const parent = document.head || document.documentElement;
     if (!parent) return false;
     if (!document.getElementById('omnicast-stream-css')) {
       const style = document.createElement('style');
@@ -373,6 +466,7 @@
       style.textContent = CSS_TEXT;
       parent.appendChild(style);
     }
+    downscaleExistingImages();
     return true;
   }
 
