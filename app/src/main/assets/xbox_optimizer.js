@@ -346,16 +346,26 @@
     '  transform: translateZ(0);',
     '  object-fit: contain;',
     '}',
-    'html.omnicast-stream-active [class*="Backdrop"],',
-    'html.omnicast-stream-active [class*="Blur"] {',
+    'html.omnicast-tv-lite,',
+    'html.omnicast-tv-lite * {',
+    '  scroll-behavior: auto !important;',
     '  backdrop-filter: none !important;',
     '  -webkit-backdrop-filter: none !important;',
+    '}',
+    'html.omnicast-tv-lite * {',
+    '  animation-duration: 0.01ms !important;',
+    '  animation-iteration-count: 1 !important;',
+    '  transition-duration: 0.01ms !important;',
     '}',
   ].join('\n');
 
   function injectCss() {
     if (typeof document === 'undefined') return true;
-    const parent = document.head || document.documentElement;
+    const root = document.documentElement;
+    if (cfg.prefer720p && root && root.classList) {
+      root.classList.add('omnicast-tv-lite');
+    }
+    const parent = document.head || root;
     if (!parent) return false;
     if (!document.getElementById('omnicast-stream-css')) {
       const style = document.createElement('style');
@@ -364,6 +374,31 @@
       parent.appendChild(style);
     }
     return true;
+  }
+
+  function isCatalogTrailerVideo(el) {
+    if (!el || el.tagName !== 'VIDEO' || el.srcObject) return false;
+    const src = String(el.currentSrc || el.src || '');
+    return !src.startsWith('blob:');
+  }
+
+  if (
+    cfg.prefer720p &&
+    typeof HTMLMediaElement !== 'undefined' &&
+    HTMLMediaElement.prototype &&
+    typeof HTMLMediaElement.prototype.play === 'function'
+  ) {
+    const origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function play() {
+      if (isCatalogTrailerVideo(this)) {
+        try {
+          this.preload = 'none';
+          if (typeof this.pause === 'function') this.pause();
+        } catch (_) {}
+        return Promise.resolve();
+      }
+      return origPlay.apply(this, arguments);
+    };
   }
 
   function isActiveVideo(v) {
@@ -402,6 +437,16 @@
       }
     };
 
+    document.addEventListener('play', (event) => {
+      const target = event && event.target;
+      if (cfg.prefer720p && isCatalogTrailerVideo(target)) {
+        try {
+          target.autoplay = false;
+          target.preload = 'none';
+          if (typeof target.pause === 'function') target.pause();
+        } catch (_) {}
+      }
+    }, true);
     document.addEventListener('playing', syncStreamState, true);
     document.addEventListener('pause', syncStreamState, true);
     document.addEventListener('emptied', syncStreamState, true);

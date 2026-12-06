@@ -162,6 +162,14 @@ function createEnv(options = {}) {
     }
   }
 
+  const nativePlayCalls = [];
+  class MockHTMLMediaElement {
+    play() {
+      nativePlayCalls.push(this);
+      return Promise.resolve('native-play');
+    }
+  }
+
   const windowObj = {
     devicePixelRatio: 2,
     RTCSessionDescription: MockRTCSessionDescription,
@@ -179,6 +187,7 @@ function createEnv(options = {}) {
     },
     AudioContext: MockAudioContext,
     webkitAudioContext: MockAudioContext,
+    HTMLMediaElement: MockHTMLMediaElement,
     Promise,
     Array,
     Object,
@@ -193,6 +202,7 @@ function createEnv(options = {}) {
   const sandbox = {
     window: windowObj,
     document: dom.document,
+    HTMLMediaElement: MockHTMLMediaElement,
     Promise,
     Array,
     Object,
@@ -218,6 +228,8 @@ function createEnv(options = {}) {
     MockRTCPeerConnection,
     MockRTCSessionDescription,
     MockAudioContext,
+    MockHTMLMediaElement,
+    nativePlayCalls,
   };
 }
 
@@ -511,11 +523,10 @@ test('CSS is scoped and omnicast-stream-active toggles on playing/pause/ended on
   const env = createEnv();
   const css = env.dom.headChildren[0].textContent;
 
-  assert.equal(css.includes('*:not'), false);
   assert.equal(css.includes('box-shadow'), false);
-  assert.equal(css.includes('transition-duration'), false);
+  assert.equal(css.includes('outline'), false);
   assert.equal(css.includes('html.omnicast-stream-active video'), true);
-  assert.equal(css.includes('[class*="Backdrop"]'), true);
+  assert.equal(css.includes('html.omnicast-tv-lite'), true);
 
   for (const evtName of ['playing', 'pause', 'emptied', 'ended']) {
     const regs = env.dom.listeners.get(evtName);
@@ -553,6 +564,76 @@ test('CSS is scoped and omnicast-stream-active toggles on playing/pause/ended on
   mainVideo.ended = true;
   env.dom.document.dispatchEvent({ type: 'ended', target: mainVideo });
   assert.equal(env.dom.classSet.has('omnicast-stream-active'), false);
+});
+
+test('menu lite mode activates only when prefer720p is true and preserves focus rings', () => {
+  const envLite = createEnv({ cfg: { prefer720p: true, maxVideoBitrateKbps: 8000 } });
+  const css = envLite.dom.headChildren[0].textContent;
+  assert.equal(envLite.dom.classSet.has('omnicast-tv-lite'), true);
+  assert.equal(css.includes('backdrop-filter: none !important'), true);
+  assert.equal(css.includes('scroll-behavior: auto !important'), true);
+  assert.equal(css.includes('transition-duration: 0.01ms !important'), true);
+  assert.equal(css.includes('animation-duration: 0.01ms !important'), true);
+  assert.equal(css.includes('box-shadow'), false);
+  assert.equal(css.includes('outline'), false);
+
+  const envFull = createEnv({ cfg: { prefer720p: false, maxVideoBitrateKbps: 0 } });
+  assert.equal(envFull.dom.classSet.has('omnicast-tv-lite'), false);
+});
+
+test('suppresses catalog video trailers in prefer720p mode without blocking WebRTC or blob streams', async () => {
+  const env = createEnv({ cfg: { prefer720p: true, maxVideoBitrateKbps: 8000 } });
+
+  const makeVideo = (props) => Object.assign(new env.MockHTMLMediaElement(), {
+    tagName: 'VIDEO',
+    src: '',
+    currentSrc: '',
+    srcObject: null,
+    preload: 'auto',
+    paused: false,
+    pauseCalled: false,
+    pause() {
+      this.paused = true;
+      this.pauseCalled = true;
+    },
+  }, props);
+
+  const trailer = makeVideo({ currentSrc: 'https://store-images.s-microsoft.com/trailer.mp4' });
+  await trailer.play();
+  assert.equal(trailer.pauseCalled, true);
+  assert.equal(trailer.preload, 'none');
+  assert.equal(env.nativePlayCalls.includes(trailer), false);
+
+  const autoplayTrailer = makeVideo({ currentSrc: 'https://store-images.s-microsoft.com/autoplay.mp4', autoplay: true });
+  env.dom.document.dispatchEvent({ type: 'play', target: autoplayTrailer });
+  assert.equal(autoplayTrailer.pauseCalled, true);
+  assert.equal(autoplayTrailer.autoplay, false);
+  assert.equal(autoplayTrailer.preload, 'none');
+
+  const webrtcStream = makeVideo({ srcObject: { id: 'stream-1' } });
+  const resWebRtc = await webrtcStream.play();
+  assert.equal(resWebRtc, 'native-play');
+  assert.equal(webrtcStream.pauseCalled, false);
+  assert.equal(env.nativePlayCalls.includes(webrtcStream), true);
+
+  const blobStream = makeVideo({ currentSrc: 'blob:https://play.xbox.com/abc' });
+  const resBlob = await blobStream.play();
+  assert.equal(resBlob, 'native-play');
+  assert.equal(blobStream.pauseCalled, false);
+  assert.equal(env.nativePlayCalls.includes(blobStream), true);
+
+  // Disabled when prefer720p is false
+  const envFull = createEnv({ cfg: { prefer720p: false, maxVideoBitrateKbps: 0 } });
+  const fullTrailer = Object.assign(new envFull.MockHTMLMediaElement(), {
+    tagName: 'VIDEO',
+    currentSrc: 'https://store-images.s-microsoft.com/trailer.mp4',
+    srcObject: null,
+    paused: false,
+    pause() { this.paused = true; },
+  });
+  const resFull = await fullTrailer.play();
+  assert.equal(resFull, 'native-play');
+  assert.equal(envFull.nativePlayCalls.includes(fullTrailer), true);
 });
 
 (async () => {
