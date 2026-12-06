@@ -179,6 +179,7 @@ tasks.named("preBuild") {
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("androidx.webkit:webkit:1.11.0")
     // ExoPlayer (Media3) para AirPlay Video / DLNA / Streaming 4K nativo por Hardware
     implementation("androidx.media3:media3-exoplayer:1.2.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.2.1")

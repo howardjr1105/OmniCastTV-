@@ -1,7 +1,10 @@
 package com.omnicast.tv
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -9,7 +12,9 @@ import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -23,27 +28,52 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.net.URI
 
 /** Destinos válidos de Xbox en WebView (lógica pura sin Android para pruebas JVM). */
 object XboxDestinations {
-    const val CLOUD_GAMING_URL = "https://www.xbox.com/es-ES/play"
+    const val CLOUD_GAMING_URL = "https://play.xbox.com/es-ES"
     const val REMOTE_PLAY_URL = "https://play.xbox.com/remoteplay"
     const val EXTRA_URL = "extra_url"
+
+    private val XBOX_HOSTS = setOf("xbox.com")
+    private val NAVIGATION_ALLOWED_HOSTS = setOf(
+        "xbox.com",
+        "xboxlive.com",
+        "live.com",
+        "microsoftonline.com",
+        "microsoft.com",
+        "msauth.net",
+        "msftauth.net"
+    )
+
+    /** Indica si [url] usa esquema HTTPS estricto sobre xbox.com o cualquiera de sus subdominios. */
+    fun isXboxHttpsUrl(url: String?): Boolean = isHttpsAllowedHost(url, XBOX_HOSTS)
+
+    /** Indica si [url] usa esquema HTTPS estricto sobre Xbox o dominios SSO de Microsoft. */
+    fun isAllowedNavigationUrl(url: String?): Boolean = isHttpsAllowedHost(url, NAVIGATION_ALLOWED_HOSTS)
+
+    private fun isHttpsAllowedHost(url: String?, allowedApexHosts: Set<String>): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null || uri.rawUserInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val host = uri.host?.lowercase().orEmpty()
+        return allowedApexHosts.any { apex -> host == apex || host.endsWith(".$apex") }
+    }
 
     /** Devuelve la URL solicitada si es HTTPS sobre xbox.com; si no, usa Cloud Gaming por defecto. */
     fun resolveStartUrl(requestedUrl: String?): String {
         val trimmed = requestedUrl?.trim().orEmpty()
-        if (trimmed.isEmpty()) return CLOUD_GAMING_URL
-        val uri = try {
-            URI(trimmed)
-        } catch (_: Exception) {
-            return CLOUD_GAMING_URL
-        }
-        val host = uri.host?.lowercase().orEmpty()
-        val isXboxHttps = uri.scheme.equals("https", ignoreCase = true) &&
-            (host == "xbox.com" || host.endsWith(".xbox.com"))
-        return if (isXboxHttps) trimmed else CLOUD_GAMING_URL
+        return if (isXboxHttpsUrl(trimmed)) trimmed else CLOUD_GAMING_URL
     }
 }
 
@@ -72,6 +102,13 @@ class XboxCloudActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         hideSystemUI()
 
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        WebView.setWebContentsDebuggingEnabled(isDebuggable)
+
+        val streamProfile = resolveStreamProfile()
+        val rawJs = loadOptimizerScriptAsset()
+        val optimizerScript = XboxPlaybackPolicy.buildOptimizerBootstrapScript(streamProfile, rawJs)
+
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         webView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -91,6 +128,8 @@ class XboxCloudActivity : AppCompatActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mediaPlaybackRequiresUserGesture = false
                 setGeolocationEnabled(false)
@@ -98,13 +137,48 @@ class XboxCloudActivity : AppCompatActivity() {
                 builtInZoomControls = false
                 displayZoomControls = false
                 setNeedInitialFocus(false)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    safeBrowsingEnabled = false
-                }
                 userAgentString = "$userAgentString OculusBrowser VR"
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            val useFallbackScript = if (optimizerScript.isEmpty()) {
+                false
+            } else if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                try {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        optimizerScript,
+                        setOf("https://*.xbox.com", "https://xbox.com")
+                    )
+                    false
+                } catch (e: Exception) {
+                    Log.w(TAG, "No se pudo registrar document-start JS; usando fallback", e)
+                    true
+                }
+            } else {
+                true
+            }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val uri = request.url
+                    val url = uri?.toString()
+                    if (!uri?.scheme.equals("https", ignoreCase = true)) {
+                        Log.w(TAG, "Bloqueada navegación con esquema no HTTPS: $url")
+                        return true
+                    }
+                    if (request.isForMainFrame && !XboxDestinations.isAllowedNavigationUrl(url)) {
+                        Log.w(TAG, "Bloqueada navegación externa en marco principal: $url")
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (useFallbackScript && XboxDestinations.isXboxHttpsUrl(url)) {
+                        view.evaluateJavascript(optimizerScript, null)
+                    }
+                }
+
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                     if (request.isForMainFrame) Log.w(TAG, "Error cargando ${request.url}: ${error.description}")
                 }
@@ -135,13 +209,7 @@ class XboxCloudActivity : AppCompatActivity() {
                 }
 
                 override fun onHideCustomView() {
-                    customView?.let { root.removeView(it) }
-                    customView = null
-                    customViewCallback?.onCustomViewHidden()
-                    customViewCallback = null
-                    webView.visibility = View.VISIBLE
-                    webView.requestFocus()
-                    hideSystemUI()
+                    exitCustomView()
                 }
             }
         }
@@ -149,9 +217,16 @@ class XboxCloudActivity : AppCompatActivity() {
         setContentView(root)
         webView.requestFocus()
 
-        if (savedInstanceState == null) {
-            val targetUrl = XboxDestinations.resolveStartUrl(intent.getStringExtra(XboxDestinations.EXTRA_URL))
+        val targetUrl = XboxDestinations.resolveStartUrl(intent.getStringExtra(XboxDestinations.EXTRA_URL))
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(targetUrl)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::webView.isInitialized) {
+            webView.saveState(outState)
         }
     }
 
@@ -163,15 +238,33 @@ class XboxCloudActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::webView.isInitialized && XboxPlaybackPolicy.shouldIgnoreGamepadBackKey(event.keyCode)) {
+            window.superDispatchKeyEvent(event)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     // BACK vuelve a OmniCast; dentro de una partida primero sale de pantalla completa
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (customView != null) {
-            webView.webChromeClient?.onHideCustomView()
+            exitCustomView()
         } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
         }
+    }
+
+    private fun exitCustomView() {
+        customView?.let { root.removeView(it) }
+        customView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        webView.visibility = View.VISIBLE
+        webView.requestFocus()
+        hideSystemUI()
     }
 
     @Suppress("DEPRECATION")
@@ -216,9 +309,13 @@ class XboxCloudActivity : AppCompatActivity() {
         abandonGameAudioFocus()
         WifiLocks.releaseQuietly(wifiLock)
         wifiLock = null
-        webView.stopLoading()
-        root.removeAllViews()
-        webView.destroy()
+        if (::webView.isInitialized) {
+            exitCustomView()
+            webView.stopLoading()
+            webView.webChromeClient = null
+            root.removeAllViews()
+            webView.destroy()
+        }
         super.onDestroy()
     }
 
@@ -255,6 +352,21 @@ class XboxCloudActivity : AppCompatActivity() {
                 am.abandonAudioFocus(null)
             }
         } catch (_: Throwable) {}
+    }
+
+    private fun resolveStreamProfile(): XboxStreamProfile {
+        val memInfo = ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memInfo)
+        return XboxPlaybackPolicy.resolveStreamProfile(memInfo.totalMem, Process.is64Bit())
+    }
+
+    private fun loadOptimizerScriptAsset(): String {
+        return try {
+            assets.open("xbox_optimizer.js").bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo cargar xbox_optimizer.js", e)
+            ""
+        }
     }
 
     private companion object {
