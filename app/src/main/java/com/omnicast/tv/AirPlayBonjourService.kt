@@ -696,6 +696,7 @@ class AirPlayBonjourService(
             val dis = DataInputStream(socket.getInputStream())
 
             val header = ByteArray(128)
+            val discardBuffer = ByteArray(8192)
             var frameCounter = 0
 
             while (isRunning && !socket.isClosed) {
@@ -707,6 +708,17 @@ class AirPlayBonjourService(
                 if (payloadSize < 0 || payloadSize > 15_000_000) {
                     logTv("Tamaño de paquete inválido en :7100 ($payloadSize)")
                     break
+                }
+                if (payloadSize > MAX_H264_ACCESS_UNIT_BYTES) {
+                    // El decoder tiene un buffer de 2 MB. Consumir el resto en bloques evita
+                    // asignar hasta 15 MB para un access unit que de todos modos se descartaría.
+                    var remaining = payloadSize
+                    while (remaining > 0) {
+                        val count = minOf(remaining, discardBuffer.size)
+                        dis.readFully(discardBuffer, 0, count)
+                        remaining -= count
+                    }
+                    continue
                 }
                 val payload = ByteArray(payloadSize)
                 if (payloadSize > 0) {

@@ -16,6 +16,13 @@ import java.util.concurrent.TimeUnit
  */
 class HardwareH264Decoder(private val surface: Surface, private val onError: (String) -> Unit = {}) {
 
+    private companion object {
+        const val DELAY_FILE = "/sdcard/Android/data/com.omnicast.tv/files/av_delay_ms"
+        const val DEFAULT_VIDEO_DELAY_MS = 50L // solo mientras AvSync no tiene datos (p. ej. antes de que empiece el audio)
+        const val MAX_DELAY_MS = 800L
+        const val SLEW_MS = 3L
+    }
+
     private var codec: MediaCodec? = null
     @Volatile private var isRunning = false
     private class Nal(val data: ByteArray, val atMs: Long)
@@ -36,7 +43,7 @@ class HardwareH264Decoder(private val surface: Surface, private val onError: (St
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024) // 4 MB × N buffers es mucho en una TV de <1 GB de RAM
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_H264_ACCESS_UNIT_BYTES) // limita memoria en TV con poca RAM
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -154,14 +161,13 @@ class HardwareH264Decoder(private val surface: Surface, private val onError: (St
         java.io.File(DELAY_FILE).readText().trim().toLong().coerceIn(-300, 600)
     } catch (_: Exception) { null }
 
-    private companion object {
-        const val DELAY_FILE = "/sdcard/Android/data/com.omnicast.tv/files/av_delay_ms"
-        const val DEFAULT_VIDEO_DELAY_MS = 50L // solo mientras AvSync no tiene datos (p. ej. antes de que empiece el audio)
-        const val MAX_DELAY_MS = 800L
-        const val SLEW_MS = 3L
-    }
-
     fun pushNalUnit(nalData: ByteArray) {
+        // MediaCodec ya no puede consumir este access unit completo; rechazarlo aquí evita
+        // retenerlo en la cola y luego copiar solo un prefijo que corrompe el flujo H.264.
+        if (nalData.size > MAX_H264_ACCESS_UNIT_BYTES) {
+            framesDropped++
+            return
+        }
         val nalType = findFirstNalType(nalData)
         // Guardar siempre en caché el último SPS/PPS (NAL 7 u 8) aunque el codec aún esté arrancando
         if (nalType == 7 || nalType == 8) {
@@ -201,12 +207,22 @@ class HardwareH264Decoder(private val surface: Surface, private val onError: (St
     fun stop() {
         isRunning = false
         nalQueue.clear()
-        try { inputThread?.interrupt() } catch (_: Exception) {}
-        try { outputThread?.interrupt() } catch (_: Exception) {}
+        val input = inputThread
+        val output = outputThread
+        try { input?.interrupt() } catch (_: Exception) {}
+        try { output?.interrupt() } catch (_: Exception) {}
+        // Cada hilo usa una referencia local al códec. Esperarlos evita liberar MediaCodec
+        // mientras todavía están dentro de dequeue/queue/releaseOutputBuffer.
+        try { if (input !== Thread.currentThread()) input?.join(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        try { if (output !== Thread.currentThread()) output?.join(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         try {
             codec?.stop()
             codec?.release()
         } catch (_: Exception) {}
         codec = null
+        inputThread = null
+        outputThread = null
     }
 }
+
+internal const val MAX_H264_ACCESS_UNIT_BYTES = 2 * 1024 * 1024
